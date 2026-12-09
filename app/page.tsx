@@ -2,12 +2,12 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { 
-  Lock, CheckSquare, MapPin, Home, 
-  Plus, Trash2, Camera, X, RefreshCw, ChevronLeft, Calendar, Clock, Image as ImageIcon, ExternalLink, Maximize2, ListChecks, Edit3, Heart, ChevronRight as ChevronRightIcon, Sparkles, Save, Settings
+  CheckSquare, MapPin, Home, 
+  Plus, Trash2, Camera, X, RefreshCw, ChevronLeft, Calendar, Clock, Image as ImageIcon, ExternalLink, Maximize2, ListChecks, Edit3, Heart, ChevronRight as ChevronRightIcon, Sparkles, Save, Settings, CheckCircle2
 } from 'lucide-react';
 
-// 💡 순차 버저닝: v1.1.3 (추억 사진 로딩 스피너 및 확대 모달 복원)
-const APP_VERSION = 'v1.1.3';
+// 💡 순차 버저닝: v1.1.4 (자동 인트로 진입, 종료/예정 여정 자동 구분, 캡처 ImgBB 전환)
+const APP_VERSION = 'v1.1.4';
 
 interface PlaceCard {
   id: string;
@@ -108,8 +108,8 @@ const compressFileBeforeUpload = (file: File): Promise<File> => {
 };
 
 export default function WTAApp() {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
-  const [password, setPassword] = useState<string>('');
+  // 💡 1. 비밀번호 제거 -> 인트로 화면 표시 상태 관리
+  const [showSplash, setShowSplash] = useState<boolean>(true);
   
   const [activeTab, setActiveTab] = useState<'home' | 'itinerary' | 'checklist' | 'past'>('home');
   
@@ -130,6 +130,16 @@ export default function WTAApp() {
       const savedBg = localStorage.getItem('wta_login_bg');
       if (savedBg) setLoginBgPhoto(savedBg);
     }
+
+    // 앱 접속 즉시 데이터 백그라운드 로드 시작
+    loadAllDataFromSheets();
+
+    // 1.8초 후 인트로 화면을 닫고 홈 화면으로 자동 진입
+    const timer = setTimeout(() => {
+      setShowSplash(false);
+    }, 1800);
+
+    return () => clearTimeout(timer);
   }, []);
 
   const [trips, setTrips] = useState<Trip[]>([]);
@@ -151,11 +161,10 @@ export default function WTAApp() {
 
   const [isSyncing, setIsSyncing] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [analyzingMessage, setAnalyzingMessage] = useState('☁️ 클라우드 업로드 중...');
+  const [analyzingMessage, setAnalyzingMessage] = useState('☁️ 이미지 업로드 중...');
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
 
-  // 💡 추억 탭 사진 로딩 상태 및 슬라이드 감지
   const [memoryImgIdx, setMemoryImgIdx] = useState<number>(0);
   const [isImgLoading, setIsImgLoading] = useState<boolean>(true);
   const touchStartX = useRef<number | null>(null);
@@ -166,12 +175,6 @@ export default function WTAApp() {
   const fileInputRefWife = useRef<HTMLInputElement>(null);
   const fileInputRefLoginBg = useRef<HTMLInputElement>(null);
   const [targetCardId, setTargetCardId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (isAuthenticated) {
-      loadAllDataFromSheets();
-    }
-  }, [isAuthenticated]);
 
   const loadAllDataFromSheets = async () => {
     setIsSyncing(true);
@@ -252,15 +255,6 @@ export default function WTAApp() {
       alert('저장 중 오류가 발생했습니다.');
     } finally {
       setIsSyncing(false);
-    }
-  };
-
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (password === '2927') {
-      setIsAuthenticated(true);
-    } else {
-      alert('비밀번호가 올바르지 않습니다.');
     }
   };
 
@@ -575,12 +569,13 @@ export default function WTAApp() {
     setHasUnsavedChanges(true);
   };
 
+  // 💡 3. 여정 상세카드 캡처 ImgBB 초고속 업로드 & AI 분석
   const handleAnalyzeCardImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !targetCardId) return;
 
     setIsAnalyzing(true);
-    setAnalyzingMessage('☁️ 클라우드 업로드 및 캡처 인식 중...');
+    setAnalyzingMessage('⚡ 초고속 이미지 업로드 및 캡처 인식 중...');
     try {
       const compressedFile = await compressFileBeforeUpload(file);
       const formData = new FormData();
@@ -613,10 +608,12 @@ export default function WTAApp() {
     } finally {
       setIsAnalyzing(false);
       setTargetCardId(null);
+      if (fileInputRefPlaceCard.current) {
+        fileInputRefPlaceCard.current.value = '';
+      }
     }
   };
 
-  // 💡 인덱스 변경 시 스피너 상태 초기화
   const changeMemoryIdx = (newIdx: number, totalCount: number) => {
     if (totalCount <= 0) return;
     setIsImgLoading(true);
@@ -678,6 +675,29 @@ export default function WTAApp() {
     return trips.find(t => t.startDate <= dateStr && dateStr <= t.endDate);
   };
 
+  // 💡 2. 오늘 날짜 기준 예정 여정 vs 종료된 마지막 여정 판별
+  const getTodayStr = () => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  const todayStr = getTodayStr();
+  // 종료일이 오늘이거나 오늘 이후인 여정 중 시작일이 가장 가까운 여정 우선 선택
+  const upcomingTrips = [...trips]
+    .filter(t => t.endDate >= todayStr)
+    .sort((a, b) => a.startDate.localeCompare(b.startDate));
+  
+  // 모두 종료된 경우 가장 최근에 끝난 여정 선택
+  const pastTripsSorted = [...trips]
+    .filter(t => t.endDate < todayStr)
+    .sort((a, b) => b.endDate.localeCompare(a.endDate));
+
+  const homeHighlightTrip = upcomingTrips.length > 0 ? upcomingTrips[0] : (pastTripsSorted[0] || trips[0]);
+  const isHomeTripFinished = homeHighlightTrip ? homeHighlightTrip.endDate < todayStr : false;
+
   const selectedTrip = trips.find(t => t.id === selectedTripId) || trips[0];
   const selectedChecklistTrip = trips.find(t => t.id === selectedChecklistTripId);
   const selectedMemoryTrip = memoryTrips.find(t => t.id === selectedMemoryTripId);
@@ -687,20 +707,27 @@ export default function WTAApp() {
     ? rawChecklists 
     : rawChecklists.filter(item => item.category === filterCategory);
 
-  if (!isAuthenticated) {
+  // 💡 1. 인트로(스플래시) 화면 렌더링 (비밀번호 입력 제거, 1.8초 후 자동 홈 진입)
+  if (showSplash) {
     return (
       <div className="flex justify-center bg-gray-100 min-h-screen">
-        <main className="w-full max-w-md bg-white min-h-screen flex flex-col justify-center items-center p-6 shadow-md relative overflow-hidden">
+        <main 
+          onClick={() => setShowSplash(false)}
+          className="w-full max-w-md bg-white min-h-screen flex flex-col justify-center items-center p-6 shadow-md relative overflow-hidden cursor-pointer"
+        >
           <div 
-            className="absolute inset-0 bg-cover bg-center transition-all duration-500"
+            className="absolute inset-0 bg-cover bg-center transition-all duration-700 scale-105"
             style={{ backgroundImage: `url(${loginBgPhoto})` }}
           />
           <div className="absolute inset-0 bg-white/75 backdrop-blur-[2px]" />
 
           <button 
-            onClick={() => fileInputRefLoginBg.current?.click()}
+            onClick={(e) => {
+              e.stopPropagation();
+              fileInputRefLoginBg.current?.click();
+            }}
             className="absolute top-4 right-4 p-2 bg-white/60 hover:bg-white/90 text-gray-700 rounded-full shadow-sm z-20 transition"
-            title="제작자 전용: 로그인 배경 이미지 변경"
+            title="배경 이미지 변경"
           >
             <Settings className="w-4 h-4" />
           </button>
@@ -713,31 +740,17 @@ export default function WTAApp() {
             className="hidden" 
           />
 
-          <div className="relative z-10 flex flex-col items-center w-full">
+          <div className="relative z-10 flex flex-col items-center w-full animate-fade-in">
             <div className="w-24 h-24 bg-blue-100 rounded-full flex items-center justify-center mb-6 border-2 border-blue-400 shadow-md">
               <span className="text-2xl font-bold text-blue-600">WTA</span>
             </div>
             <h1 className="text-2xl font-bold text-black mb-1">Wany Travel Assistant</h1>
-            <p className="text-sm text-gray-800 mb-8 font-medium">경완님만을 위한 전용 공간입니다.</p>
-
-            <form onSubmit={handleLogin} className="w-full max-w-xs flex flex-col gap-3">
-              <div className="relative">
-                <Lock className="absolute left-3 top-3.5 text-gray-600 w-5 h-5" />
-                <input
-                  type="password"
-                  placeholder="비밀번호 입력"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full pl-10 pr-4 py-3 border border-gray-400 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-center text-lg text-black font-bold placeholder-gray-500 bg-white/90 shadow-sm"
-                />
-              </div>
-              <button
-                type="submit"
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-xl transition shadow-md text-base"
-              >
-                접속하기
-              </button>
-            </form>
+            <p className="text-sm text-gray-800 mb-6 font-medium">경완님만을 위한 전용 공간입니다.</p>
+            
+            <div className="flex items-center gap-2 text-xs text-blue-700 font-bold bg-white/80 px-4 py-2 rounded-full shadow-sm border border-blue-200">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              <span>여행 다이어리 불러오는 중...</span>
+            </div>
           </div>
         </main>
       </div>
@@ -833,23 +846,63 @@ export default function WTAApp() {
                 </div>
               </div>
 
-              {selectedTrip ? (
-                <div className="p-4 bg-gradient-to-r from-blue-600 to-indigo-600 rounded-2xl text-white shadow">
-                  <p className="text-xs opacity-90 mb-1 font-medium">다음 예정된 여정</p>
-                  <h2 className="text-lg font-bold mb-2">{selectedTrip.type} {selectedTrip.title}</h2>
-                  <div className="flex justify-between items-center text-xs opacity-100 font-semibold">
-                    <span>{selectedTrip.startDate} ~ {selectedTrip.endDate}</span>
-                    <button 
-                      onClick={() => { setSelectedTripId(selectedTrip.id); setActiveTab('itinerary'); }}
-                      className="bg-white text-blue-700 px-3 py-1 rounded-lg font-bold shadow-sm"
-                    >
-                      관리하기
-                    </button>
+              {/* 💡 2. 예정 여정 vs 종료된 마지막 여정 구분 배너 */}
+              {homeHighlightTrip ? (
+                isHomeTripFinished ? (
+                  <div className="p-4 bg-gradient-to-r from-slate-700 to-slate-800 rounded-2xl text-white shadow relative overflow-hidden">
+                    <div className="flex justify-between items-center mb-1.5">
+                      <span className="text-[11px] text-slate-300 font-bold flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> 마지막 다녀온 여정
+                      </span>
+                      <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px] font-extrabold px-2 py-0.5 rounded-full">
+                        여행 완료
+                      </span>
+                    </div>
+                    <h2 className="text-lg font-bold mb-2 text-slate-100">{homeHighlightTrip.type} {homeHighlightTrip.title}</h2>
+                    <div className="flex justify-between items-center text-xs font-semibold text-slate-300">
+                      <span>{homeHighlightTrip.startDate} ~ {homeHighlightTrip.endDate}</span>
+                      <div className="flex items-center gap-1.5">
+                        <button 
+                          onClick={() => { 
+                            const matchedMem = memoryTrips.find(m => m.id === homeHighlightTrip.id);
+                            if (matchedMem) {
+                              setSelectedMemoryTripId(matchedMem.id);
+                              setMemoryImgIdx(0);
+                              setIsImgLoading(true);
+                            }
+                            setActiveTab('past'); 
+                          }}
+                          className="bg-pink-500 hover:bg-pink-600 text-white px-2.5 py-1 rounded-lg font-bold shadow-sm transition"
+                        >
+                          추억 보기
+                        </button>
+                        <button 
+                          onClick={() => { setSelectedTripId(homeHighlightTrip.id); setActiveTab('itinerary'); }}
+                          className="bg-white/15 hover:bg-white/25 text-white px-2.5 py-1 rounded-lg font-bold transition"
+                        >
+                          일정 확인
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="p-4 bg-gradient-to-r from-blue-600 to-indigo-600 rounded-2xl text-white shadow">
+                    <p className="text-xs opacity-90 mb-1 font-medium">다음 예정된 여정</p>
+                    <h2 className="text-lg font-bold mb-2">{homeHighlightTrip.type} {homeHighlightTrip.title}</h2>
+                    <div className="flex justify-between items-center text-xs opacity-100 font-semibold">
+                      <span>{homeHighlightTrip.startDate} ~ {homeHighlightTrip.endDate}</span>
+                      <button 
+                        onClick={() => { setSelectedTripId(homeHighlightTrip.id); setActiveTab('itinerary'); }}
+                        className="bg-white text-blue-700 px-3 py-1 rounded-lg font-bold shadow-sm"
+                      >
+                        관리하기
+                      </button>
+                    </div>
+                  </div>
+                )
               ) : (
                 <div className="p-4 bg-blue-50 border-2 border-dashed border-blue-300 rounded-2xl text-center text-xs font-bold text-blue-700">
-                  {isInitialLoading ? '여정을 불러오는 중입니다...' : '등록된 예정 여정이 없습니다. 아래 버튼을 눌러 여정을 만들어 보세요!'}
+                  {isInitialLoading ? '여정을 불러오는 중입니다...' : '등록된 여정이 없습니다. 아래 버튼을 눌러 여정을 만들어 보세요!'}
                 </div>
               )}
 
@@ -1222,7 +1275,12 @@ export default function WTAApp() {
                           className="border-2 border-gray-200 rounded-2xl p-4 bg-white shadow-sm hover:border-blue-500 cursor-pointer transition flex justify-between items-center group"
                         >
                           <div>
-                            <span className="text-[10px] bg-blue-100 text-blue-800 font-bold px-2 py-0.5 rounded">{trip.type}</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] bg-blue-100 text-blue-800 font-bold px-2 py-0.5 rounded">{trip.type}</span>
+                              {trip.endDate < todayStr && (
+                                <span className="text-[10px] bg-gray-100 text-gray-600 font-bold px-2 py-0.5 rounded">완료됨</span>
+                              )}
+                            </div>
                             <h3 className="font-bold text-sm text-black mt-1">{trip.title}</h3>
                             <p className="text-xs text-gray-600 mt-1 font-medium flex items-center gap-1">
                               <Calendar className="w-3.5 h-3.5" /> {trip.startDate} ~ {trip.endDate}
@@ -1384,7 +1442,7 @@ export default function WTAApp() {
             </div>
           )}
 
-          {/* 추억 탭 (💡 1. 사진 변경 시 스피너 로딩 추가 & 2. 사진 클릭 시 확대 모달 복원) */}
+          {/* 추억 탭 */}
           {activeTab === 'past' && (
             <div className="flex flex-col gap-4">
               {selectedMemoryTripId && selectedMemoryTrip ? (
@@ -1417,7 +1475,6 @@ export default function WTAApp() {
 
                     <h2 className="font-bold text-base text-black">{selectedMemoryTrip.title}</h2>
 
-                    {/* 터치/마우스 슬라이드 스와이프 감지 영역 */}
                     <div 
                       className="relative w-full h-56 bg-gray-100 rounded-2xl overflow-hidden border border-gray-200 flex items-center justify-center group select-none touch-pan-y cursor-pointer"
                       onTouchStart={handleTouchStart}
@@ -1429,7 +1486,6 @@ export default function WTAApp() {
                     >
                       {selectedMemoryTrip.memoriesImages && selectedMemoryTrip.memoriesImages.length > 0 ? (
                         <>
-                          {/* 💡 1. 로딩 스피너 및 메시지 표시 */}
                           {isImgLoading && (
                             <div className="absolute inset-0 bg-gray-100/90 flex flex-col items-center justify-center gap-2 z-20 transition-opacity">
                               <RefreshCw className="w-6 h-6 text-pink-600 animate-spin" />
@@ -1437,7 +1493,6 @@ export default function WTAApp() {
                             </div>
                           )}
 
-                          {/* 💡 2. 클릭 시 원본 사진 확대 모달 트리거 */}
                           <img 
                             key={selectedMemoryTrip.memoriesImages[memoryImgIdx % selectedMemoryTrip.memoriesImages.length]}
                             src={selectedMemoryTrip.memoriesImages[memoryImgIdx % selectedMemoryTrip.memoriesImages.length]} 
@@ -1449,7 +1504,6 @@ export default function WTAApp() {
 
                           {selectedMemoryTrip.memoriesImages.length > 1 && (
                             <>
-                              {/* 좌우 화살표 버튼 */}
                               <button 
                                 onClick={(e) => {
                                   e.stopPropagation();
